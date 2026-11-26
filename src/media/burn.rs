@@ -123,18 +123,19 @@ impl Ass {
     }
 }
 
-struct Picture {
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    rgba: Vec<u8>,
+pub(super) struct Picture {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub rgba: Vec<u8>,
 }
 
-struct Shown {
-    from: f64,
-    to: f64,
-    pictures: Vec<Picture>,
+pub(super) struct Shown {
+    pub from: f64,
+    pub to: f64,
+    pub size: (i32, i32),
+    pub pictures: Vec<Picture>,
 }
 
 pub struct Bitmaps {
@@ -145,14 +146,35 @@ impl Bitmaps {
     fn read(
         video: &Path,
         stream: usize,
-        (w, h): (i32, i32),
-        (sw, sh): (i32, i32),
+        size: (i32, i32),
+        source: (i32, i32),
         from: f64,
         to: f64,
     ) -> anyhow::Result<Self> {
+        let mut shown = Vec::new();
+        Self::read_cues(video, stream, Some(size), source, from, to, |s| {
+            shown.push(s);
+            Ok(())
+        })?;
+        Ok(Self { shown })
+    }
+
+    pub(super) fn read_cues(
+        video: &Path,
+        stream: usize,
+        size: Option<(i32, i32)>,
+        source: (i32, i32),
+        from: f64,
+        to: f64,
+        mut emit: impl FnMut(Shown) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let mut input = Input::open(video, true)?;
         let st = input.stream(stream).context("no such subtitle track")?;
         let (tb, par) = (st.time_base, st.codecpar);
+        anyhow::ensure!(
+            super::probe::BITMAP_SUBTITLE_CODECS.contains(&unsafe { (*par).codec_id }),
+            "track #{stream} isn't an image subtitle track"
+        );
 
         for (i, &s) in input.streams().iter().enumerate() {
             if i != stream {
@@ -174,18 +196,33 @@ impl Bitmaps {
         }
 
         dec.open(&mut Dict::new(&[]))?;
-        let seek = ((from - 30.0).max(0.0) * ffi::AV_TIME_BASE as f64) as i64;
-        unsafe { ffi::av_seek_frame(input.0, -1, seek, ffi::AVSEEK_FLAG_BACKWARD as c_int) };
+        if from > 30.0 {
+            let seek = ((from - 30.0) * ffi::AV_TIME_BASE as f64) as i64;
+            unsafe { ffi::av_seek_frame(input.0, -1, seek, ffi::AVSEEK_FLAG_BACKWARD as c_int) };
+        }
 
-        let mut shown: Vec<Shown> = Vec::new();
+        let mut shown: Option<Shown> = None;
         let mut pkt = Packet::new();
+        let seconds = ff::q2d(tb);
+        let mut finish = |cue: Shown| {
+            if !cue.pictures.is_empty() && cue.to > from.max(cue.from) && cue.from < to {
+                emit(cue)?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
 
         while input.read(&mut pkt)? {
             let p = pkt.get();
             let ts = if p.pts != ffi::AV_NOPTS_VALUE { p.pts } else { p.dts };
-            let at = ts as f64 * ff::q2d(tb);
+            if p.stream_index as usize != stream {
+                pkt.unref();
+                continue;
+            }
 
-            if at > to + 1.0 {
+            let packet_time = (ts != ffi::AV_NOPTS_VALUE).then(|| ts as f64 * seconds);
+            let duration = p.duration as f64 * seconds;
+
+            if packet_time.is_some_and(|at| at > to + 1.0) {
                 break;
             }
 
@@ -194,40 +231,53 @@ impl Bitmaps {
             let r = unsafe { ffi::avcodec_decode_subtitle2(dec.0, &mut sub, &mut got, pkt.0) };
             pkt.unref();
 
-            if r < 0 || got == 0 {
+            let at = if sub.pts != ffi::AV_NOPTS_VALUE {
+                Some(sub.pts as f64 / ffi::AV_TIME_BASE as f64)
+            } else {
+                packet_time
+            };
+            let Some(at) = at.filter(|_| r >= 0 && got != 0) else {
+                unsafe { ffi::avsubtitle_free(&mut sub) };
                 continue;
-            }
+            };
 
             let (cw, ch) = match (dec.get().width, dec.get().height) {
                 (cw, ch) if cw > 0 && ch > 0 => (cw, ch),
-                _ => (sw, sh),
+                _ => source,
             };
+            let (w, h) = size.unwrap_or((cw, ch));
 
             let start = at + sub.start_display_time as f64 / 1000.0;
 
             let end = if sub.end_display_time > sub.start_display_time && sub.end_display_time != u32::MAX {
                 at + sub.end_display_time as f64 / 1000.0
+            } else if at + duration > start {
+                at + duration
             } else {
                 f64::INFINITY
             };
 
-            if let Some(last) = shown.last_mut() {
-                last.to = last.to.min(start);
-            }
-
-            let rects = unsafe { std::slice::from_raw_parts(sub.rects, sub.num_rects as usize) };
-
+            let rects = if sub.num_rects == 0 || sub.rects.is_null() {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(sub.rects, sub.num_rects as usize) }
+            };
             let pictures = rects
                 .iter()
-                .filter_map(|&r| unsafe { picture(&*r, (w as f64 / cw as f64, h as f64 / ch as f64)) })
+                .filter_map(|&r| unsafe { picture(r.as_ref()?, (w as f64 / cw as f64, h as f64 / ch as f64)) })
                 .collect::<Vec<_>>();
 
             unsafe { ffi::avsubtitle_free(&mut sub) };
-            shown.push(Shown { from: start, to: end, pictures });
+            if let Some(mut previous) = shown.replace(Shown { from: start, to: end, size: (w, h), pictures }) {
+                previous.to = previous.to.min(start);
+                finish(previous)?;
+            }
         }
 
-        shown.retain(|s| !s.pictures.is_empty() && s.to > from && s.from < to);
-        Ok(Self { shown })
+        if let Some(last) = shown {
+            finish(last)?;
+        }
+        Ok(())
     }
 
     fn draw(&mut self, frame: &mut Frame, at: f64) -> anyhow::Result<()> {
@@ -252,20 +302,26 @@ impl Bitmaps {
 }
 
 unsafe fn picture(r: &ffi::AVSubtitleRect, (sx, sy): (f64, f64)) -> Option<Picture> {
-    if r.type_ != ffi::SUBTITLE_BITMAP || r.w <= 0 || r.h <= 0 || r.data[0].is_null() || r.data[1].is_null() {
+    if r.type_ != ffi::SUBTITLE_BITMAP
+        || r.w <= 0
+        || r.h <= 0
+        || r.linesize[0] < r.w
+        || r.nb_colors <= 0
+        || r.data[0].is_null()
+        || r.data[1].is_null()
+    {
         return None;
     }
 
-    let palette = unsafe { std::slice::from_raw_parts(r.data[1] as *const u32, 256) };
-    let mut rgba = vec![0u8; (r.w * r.h * 4) as usize];
+    let palette = unsafe { std::slice::from_raw_parts(r.data[1] as *const u32, r.nb_colors.min(256) as usize) };
+    let mut rgba = vec![0u8; (r.w as usize).checked_mul(r.h as usize)?.checked_mul(4)?];
 
-    for y in 0..r.h {
-        let row = unsafe { std::slice::from_raw_parts(r.data[0].add((y * r.linesize[0]) as usize), r.w as usize) };
+    for (y, dest) in rgba.chunks_exact_mut(r.w as usize * 4).enumerate() {
+        let row = unsafe { std::slice::from_raw_parts(r.data[0].add(y * r.linesize[0] as usize), r.w as usize) };
 
-        for (x, &idx) in row.iter().enumerate() {
-            let c = palette[idx as usize];
-            let o = ((y * r.w) as usize + x) * 4;
-            rgba[o..o + 4].copy_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
+        for (pixel, &idx) in dest.chunks_exact_mut(4).zip(row) {
+            let c = palette.get(idx as usize).copied().unwrap_or(0);
+            pixel.copy_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, c as u8, (c >> 24) as u8]);
         }
     }
 

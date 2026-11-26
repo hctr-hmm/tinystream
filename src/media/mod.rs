@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 pub mod audio;
+mod bitmap_subs;
 pub mod burn;
 pub mod clip;
 pub mod codecs;
@@ -17,8 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
+use anyhow::Context;
 pub use probe::MediaInfo;
-use tokio::sync::OnceCell;
+use tokio::sync::{OnceCell, Semaphore};
 
 /// Work someone's waiting on right now, like a transcode or a clip being
 /// rendered. Background jobs hold off while there's any.
@@ -68,6 +70,7 @@ pub struct MediaService {
     probes: Mutex<HashMap<(PathBuf, i64), Arc<MediaInfo>>>,
 
     extractions: Mutex<HashMap<PathBuf, Arc<OnceCell<Result<(), String>>>>>,
+    bitmap_extraction: Arc<Semaphore>,
 
     thumbs: tokio::sync::Semaphore,
     previews: tokio::sync::Semaphore,
@@ -92,6 +95,7 @@ impl MediaService {
             cache_dir,
             probes: Mutex::new(HashMap::new()),
             extractions: Mutex::new(HashMap::new()),
+            bitmap_extraction: Arc::new(Semaphore::new(1)),
             thumbs: tokio::sync::Semaphore::new(3),
             previews: tokio::sync::Semaphore::new(4),
         }
@@ -171,6 +175,30 @@ impl MediaService {
 
         let (p, t, cache) = (path.to_path_buf(), track.to_string(), self.cache_dir.clone());
         tokio::task::spawn_blocking(move || subs::load(&p, &t, &cache)).await?
+    }
+
+    pub async fn bitmap_subtitle(&self, path: &Path, id: &str, asset: &str) -> anyhow::Result<Option<PathBuf>> {
+        let track = bitmap_subs::Track::new(&self.cache_dir, path, id)?;
+        let Some(file) = track.file(asset) else {
+            return Ok(None);
+        };
+
+        if asset == "index.json" && !file.is_file() {
+            let permit = self.bitmap_extraction.clone().acquire_owned().await?;
+            if !file.is_file() {
+                let info = self.probe(path).await?;
+                let video = info.video.as_ref().context("no video track")?;
+                let size = (video.width, video.height);
+                let path = path.to_path_buf();
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    track.extract(&path, size)
+                })
+                .await??;
+            }
+        }
+
+        Ok(Some(file))
     }
 
     pub fn prefetch_subtitles(self: &Arc<Self>, path: PathBuf) {

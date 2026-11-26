@@ -4,12 +4,14 @@ use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 use futures::StreamExt;
 use serde::Deserialize;
 use tokio_stream_shim::ReceiverStream;
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
 
 use crate::auth::User;
 use crate::error::{ApiError, ApiResult};
@@ -111,6 +113,35 @@ pub(super) async fn subtitle_file(state: &AppState, path: &FsPath, track: &str) 
 
     Ok(([(header::CONTENT_TYPE, "text/x-ssa; charset=utf-8"), (header::CACHE_CONTROL, "private, max-age=3600")], text)
         .into_response())
+}
+
+pub async fn bitmap_subtitles(
+    State(state): State<Arc<AppState>>,
+    user: User,
+    Path((id, track, asset)): Path<(i64, String, String)>,
+    req: Request,
+) -> ApiResult<Response> {
+    let (path, _, _) = media_path(&state, &user, id).await?;
+    bitmap_subtitle_file(&state, &path, &track, &asset, req).await
+}
+
+pub(super) async fn bitmap_subtitle_file(
+    state: &AppState,
+    path: &FsPath,
+    track: &str,
+    asset: &str,
+    req: Request,
+) -> ApiResult<Response> {
+    let file = state
+        .media
+        .bitmap_subtitle(path, track, asset)
+        .await
+        .map_err(|e| ApiError::bad_request(format!("{e:#}")))?
+        .ok_or_else(|| ApiError::not_found("subtitle asset"))?;
+    let Ok(res) = ServeFile::new(file).oneshot(req).await;
+    let mut res = res.map(Body::new);
+    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+    Ok(res)
 }
 
 pub async fn font(

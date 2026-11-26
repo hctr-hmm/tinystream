@@ -83,6 +83,13 @@ pub const TEXT_SUBTITLE_CODECS: &[ffi::AVCodecID] = &[
     ffi::AV_CODEC_ID_MOV_TEXT,
 ];
 
+pub(super) const BITMAP_SUBTITLE_CODECS: &[ffi::AVCodecID] = &[
+    ffi::AV_CODEC_ID_HDMV_PGS_SUBTITLE,
+    ffi::AV_CODEC_ID_DVD_SUBTITLE,
+    ffi::AV_CODEC_ID_DVB_SUBTITLE,
+    ffi::AV_CODEC_ID_XSUB,
+];
+
 fn codec_name(id: ffi::AVCodecID) -> String {
     unsafe { ff::opt_str(ffi::avcodec_get_name(id)) }.unwrap_or_else(|| "unknown".into())
 }

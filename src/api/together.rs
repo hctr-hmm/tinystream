@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use async_graphql::{Context, InputObject, Object};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::{SinkExt, StreamExt};
@@ -15,7 +15,7 @@ use serde_json::json;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::library::{Title, Video};
-use super::media::{StreamQuery, font_file, preview_frame, stream_file, subtitle_file};
+use super::media::{StreamQuery, bitmap_subtitle_file, font_file, preview_frame, stream_file, subtitle_file};
 use super::schema::{Access, Ctx};
 use super::{images, users};
 use crate::auth::{self, User};
@@ -430,6 +430,16 @@ pub async fn subtitles(
     let (room, _) = enter(&state, &code, &headers).await?;
     let (path, _) = room_media(&state, &room, id).await?;
     subtitle_file(&state, &path, &track).await
+}
+
+pub async fn bitmap_subtitles(
+    State(state): State<Arc<AppState>>,
+    Path((code, id, track, asset)): Path<(String, i64, String, String)>,
+    req: Request,
+) -> ApiResult<Response> {
+    let (room, _) = enter(&state, &code, req.headers()).await?;
+    let (path, _) = room_media(&state, &room, id).await?;
+    bitmap_subtitle_file(&state, &path, &track, &asset, req).await
 }
 
 pub async fn font(
