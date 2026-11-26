@@ -44,12 +44,20 @@ EOF
 
 # Only what this build links: <native-dir> can hold licenses of libraries it no longer builds.
 part "Native libraries"
-for lib in $(cargo tree --locked --manifest-path "$manifest" -e normal --target "$target" --prefix none --format '{p}' |
-    sed -n 's/^\([a-z0-9-]*\)-src v.*/\1/p' | sort -u); do
+native_tree=$(cargo tree --locked --manifest-path "$manifest" -e normal --target "$target" --prefix none --format '{p}')
+for lib in $(printf '%s\n' "$native_tree" | sed -n 's/^\([a-z0-9-]*\)-src v.*/\1/p' | sort -u); do
     if [ -f "$native/licenses/$lib.txt" ]; then
         cat "$native/licenses/$lib.txt"
     fi
 done
+
+if [ "$app" = desktop ] && [ "${TINYSTREAM_DESKTOP_STATIC_COMPRESSION:-0}" = 1 ]; then
+    part "Compression libraries from the Linux build runner"
+    for package in zlib1g-dev libbz2-dev liblzma-dev; do
+        cat "/usr/share/doc/$package/copyright"
+        printf '\n'
+    done
+fi
 
 part "Rust crates"
 cargo about generate --workspace --locked --manifest-path "$manifest" --fail -c "$here/about.toml" "$here/about.hbs"
