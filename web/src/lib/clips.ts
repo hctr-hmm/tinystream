@@ -5,16 +5,13 @@
 
 import { useQuery } from '@tanstack/react-query'
 import { graphql } from '../gql'
-import { type Clip, type ClipAllowance, type Playback, type SubtitleTrack, request } from './api'
+import { type Clip, type ClipAllowance, type Playback, request } from './api'
 import { useClipsOn } from './hooks'
+
+export { playableSubtitle as burnable } from './subtitles'
 
 /** A list of clips, and what you may do with them. */
 export type ClipList = { clips: Clip[]; you: ClipAllowance }
-
-/** Image subtitles can be burned in, though the player can't show them. */
-export const BITMAP_SUBTITLES = ['hdmv_pgs_subtitle', 'dvd_subtitle', 'dvb_subtitle', 'xsub']
-
-export const burnable = (s: SubtitleTrack) => s.supported || BITMAP_SUBTITLES.includes(s.codec)
 
 export type Preset = {
   height: 1080 | 720 | 480

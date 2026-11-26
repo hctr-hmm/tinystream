@@ -9,6 +9,7 @@
 // briefly nudging the playback rate, which nobody notices; big drift is a seek.
 
 import type { Playback } from '../lib/api'
+import { playableSubtitle } from '../lib/subtitles'
 
 export type Status = 'joining' | 'loading' | 'ready' | 'buffering' | 'blocked'
 
@@ -151,7 +152,7 @@ export function pickShared(pb: Playback, t: SharedTracks): { audio: number | nul
     sameAudio(pb.media.audio, { language: t.audioLanguage, title: t.audioTitle, channels: t.audioChannels, codec: t.audioCodec }) ||
     pb.media.audio.find((a) => a.default) ||
     pb.media.audio[0]
-  const usable = pb.media.subtitles.filter((s) => s.supported)
+  const usable = pb.media.subtitles.filter(playableSubtitle)
   let subtitle: string | null = null
   if (t.subtitle !== null) {
     subtitle =

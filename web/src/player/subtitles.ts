@@ -3,9 +3,12 @@
 // over the video, with the file's own embedded fonts.
 
 import defaultFont from '../../../assets/fonts/NotoSans-Regular.ttf?url'
+import { BitmapSubtitleRenderer } from './bitmap-subtitles'
+import { subtitleBox } from './subtitle-box'
 import type { FromWorker, ToWorker } from './subtitles.worker'
 
 export class SubtitleRenderer {
+  private bitmap: BitmapSubtitleRenderer | null = null
   private worker: Worker | null = null
   private replies: { resolve: () => void; reject: (error: Error) => void }[] = []
   private ready: Promise<void> = Promise.resolve()
@@ -125,17 +128,9 @@ export class SubtitleRenderer {
 
   /** Lays the canvas over the video's content box, and renders at its size in device pixels. */
   private resize = () => {
-    const { clientWidth, clientHeight, offsetLeft, offsetTop, videoWidth, videoHeight } = this.video
-    if (!this.canvas || !videoWidth || !videoHeight || !clientWidth || !clientHeight) return
-    const scale = Math.min(clientWidth / videoWidth, clientHeight / videoHeight)
-    const [width, height] = [videoWidth * scale, videoHeight * scale]
-    const style = this.canvas.style
-    style.width = `${Math.round(width)}px`
-    style.height = `${Math.round(height)}px`
-    style.left = `${offsetLeft + (clientWidth - width) / 2}px`
-    style.top = `${offsetTop + (clientHeight - height) / 2}px`
-    const ratio = devicePixelRatio || 1
-    const frame = { width: Math.round(width * ratio), height: Math.round(height * ratio), storageWidth: videoWidth, storageHeight: videoHeight }
+    if (!this.canvas) return
+    const frame = subtitleBox(this.video, this.canvas)
+    if (!frame) return
     const size = Object.values(frame).join()
     if (size === this.size) return
     this.size = size
@@ -232,7 +227,26 @@ export class SubtitleRenderer {
     }
   }
 
-  async show(track: string | null) {
+  async show(track: string | null, bitmap = false) {
+    if (this.destroyed || (bitmap && this.bitmap?.track === track)) return
+    this.bitmap?.destroy()
+    this.bitmap = null
+    if (!track || !bitmap) return this.showText(track)
+
+    const renderer = new BitmapSubtitleRenderer(this.video, this.base, track)
+    this.bitmap = renderer
+    try {
+      await this.showText(null)
+      if (this.bitmap === renderer) await renderer.start()
+    } catch (error) {
+      if (this.bitmap !== renderer) return
+      renderer.destroy()
+      this.bitmap = null
+      throw error
+    }
+  }
+
+  private async showText(track: string | null) {
     if (this.destroyed || track === this.requested) return
     this.requested = track
     const revision = ++this.revision
@@ -286,6 +300,8 @@ export class SubtitleRenderer {
 
   destroy() {
     this.destroyed = true
+    this.bitmap?.destroy()
+    this.bitmap = null
     ++this.revision
     clearTimeout(this.restartTimer)
     this.fetch?.abort()

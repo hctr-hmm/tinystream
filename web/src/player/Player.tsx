@@ -34,6 +34,7 @@ import { fetchClip } from '../lib/clips'
 import type { SeriesGlimpse } from '../components/SeriesPanel'
 import { airs, episodeCode } from '../lib/downloads'
 import { useCanClip, useMe } from '../lib/hooks'
+import { isBitmapSubtitle, playableSubtitle } from '../lib/subtitles'
 import { ClipEditor } from './ClipEditor'
 import { FAILED, type Failure, type Frames, StreamEngine, directVideo, forgetFailure, plan, rememberFailure, videoKind } from './engine'
 import { type RoomContext, RoomButton, RoomNotices, TapToJoin, controlledBy, useRoomSnapshot } from './Room'
@@ -99,7 +100,7 @@ function defaultQuality(pb: Playback): Quality {
 
 /** The subtitles picked last for this show, or anywhere when it's new. */
 function defaultSubtitle(pb: Playback): string | null {
-  const usable = pb.media.subtitles.filter((s) => s.supported)
+  const usable = pb.media.subtitles.filter(playableSubtitle)
   const choice = readChoice<SubtitleChoice>(`subtitles.${pb.title.id}`) ?? readChoice<SubtitleChoice>('subtitleTrack')
   if (!usable.length || choice === 'off' || (!choice && pref.get('subtitles') === 'off')) return null
   const lang = pref.get('subtitleLanguage')
@@ -434,8 +435,9 @@ export function Player({ mediaId, room, editClip, startAt }: { mediaId: number; 
   }, [pb, apiBase])
 
   useEffect(() => {
-    void subs.current?.show(subtitle).catch((e) => console.warn('subtitles', e))
-  }, [subtitle, pb])
+    const track = pb?.media.subtitles.find((s) => s.id === subtitle && playableSubtitle(s))
+    void subs.current?.show(track?.id ?? null, track && isBitmapSubtitle(track)).catch((e) => console.warn('subtitles', e))
+  }, [subtitle, pb, apiBase])
 
   // Save progress regularly, when pausing, and when leaving.
   const save = useCallback(() => {
@@ -698,7 +700,7 @@ export function Player({ mediaId, room, editClip, startAt }: { mediaId: number; 
       else if (k === 's' && skippable) (handled(), seek(skippable.end))
       else if (k === 'c' && pb) {
         handled()
-        const usable = pb.media.subtitles.filter((s) => s.supported)
+        const usable = pb.media.subtitles.filter(playableSubtitle)
         const i = usable.findIndex((s) => s.id === subtitle)
         chooseSubtitle(i + 1 < usable.length ? usable[i + 1].id : null)
       } else if (k === 'escape' && !document.fullscreenElement) back()
@@ -1051,13 +1053,12 @@ export function Player({ mediaId, room, editClip, startAt }: { mediaId: number; 
                     >
                       Off
                     </MenuItem>
-                    {pb.media.subtitles.map((s) => (
+                    {pb.media.subtitles.filter(playableSubtitle).map((s) => (
                       <MenuItem
                         key={s.id}
                         active={s.id === subtitle}
-                        hint={!s.supported ? 'image' : s.forced ? 'forced' : undefined}
+                        hint={[s.forced && 'forced', isBitmapSubtitle(s) && 'image'].filter(Boolean).join(' · ')}
                         onClick={() => {
-                          if (!s.supported) return
                           chooseSubtitle(s.id)
                           close()
                         }}
