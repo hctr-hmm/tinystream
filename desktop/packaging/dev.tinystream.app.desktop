@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=tinystream
+Comment=Watch and listen on your tinystream server
+Exec=tinystream-desktop %u
+Icon=dev.tinystream.app
+Terminal=false
+Categories=AudioVideo;Player;
+MimeType=x-scheme-handler/tinystream;
+StartupWMClass=dev.tinystream.app

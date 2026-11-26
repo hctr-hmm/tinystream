@@ -1,0 +1,78 @@
+name: Package Linux desktop app
+
+on:
+  push:
+    branches: [feat/desktop]
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      TINYSTREAM_DESKTOP_STATIC_COMPRESSION: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/native-deps
+        with:
+          cache: native-desktop-package
+      - name: Install desktop and packaging dependencies
+        run: |
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libx11-dev libvulkan-dev libegl-dev \
+            libpipewire-0.3-dev libasound2-dev hwdata appstream desktop-file-utils librsvg2-bin
+      - uses: ./.github/actions/rust
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about@0.9.3
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+          key: desktop-package-x86_64-linux
+      - name: Read desktop version
+        id: version
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' desktop/Cargo.toml)"
+          test -n "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "v$version" != "$GITHUB_REF_NAME" ]]; then
+            printf 'Desktop version %s does not match %s\n' "$version" "$GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          if [[ "$GITHUB_REF_TYPE" != tag ]]; then
+            version="$version-${GITHUB_SHA::7}"
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - name: Build
+        working-directory: desktop
+        run: cargo build --release --locked --target x86_64-unknown-linux-gnu
+      - name: Check dynamic dependencies
+        run: sh desktop/packaging/check-deps.sh desktop/target/x86_64-unknown-linux-gnu/release/tinystream-desktop
+      - name: Get and verify AppImage tools
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o appimagetool https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          curl -fsSL --retry 3 -o appimage-runtime https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+          sha256sum -c <<'EOF'
+          ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool
+          2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  appimage-runtime
+          EOF
+          chmod +x appimagetool
+      - name: Build tarball and AppImage
+        env:
+          DESKTOP_VERSION: ${{ steps.version.outputs.value }}
+        run: sh desktop/packaging/package.sh "$DESKTOP_VERSION" "$RUNNER_TEMP/appimagetool" "$RUNNER_TEMP/appimage-runtime"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tinystream-desktop-x86_64-linux
+          path: |
+            dist/tinystream-desktop-*.tar.gz
+            dist/tinystream-desktop-*.AppImage
+            dist/tinystream-desktop-*.sha256
+          if-no-files-found: error

@@ -4,6 +4,20 @@ The Linux desktop client lives in its own Cargo workspace. It provides the windo
 shell, server connections, sign-in, live API events, browsing, settings, admin screens and the video player. Other media
 players arrive in later parts of [#80](https://github.com/tinystream-dev/tinystream/issues/80).
 
+## Install on Linux
+
+Releases include a tarball and an AppImage for x86_64 Linux. Development builds of both are also available
+from successful **Package Linux desktop app** workflow runs on `feat/desktop`.
+
+Extract the tarball and run `./install.sh` to install under `~/.local`, or pass a different installation
+prefix. Make sure its `bin` directory is on your `PATH` and its `share` directory is on your desktop's
+data search path for the launcher and `tinystream://` links.
+
+To run the AppImage, make it executable with `chmod +x tinystream-desktop-*.AppImage` and launch it.
+On systems without FUSE, add `--appimage-extract-and-run` when launching it.
+
+## Build from source
+
 From `desktop/`:
 
 ```sh

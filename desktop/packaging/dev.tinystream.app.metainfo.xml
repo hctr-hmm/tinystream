@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>dev.tinystream.app</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>AGPL-3.0-or-later</project_license>
+  <name>tinystream</name>
+  <summary>Watch and listen on your tinystream server</summary>
+  <developer id="dev.tinystream">
+    <name>The tinystream developers</name>
+  </developer>
+  <description>
+    <p>Connect to your self-hosted tinystream server to browse your library, play videos and music, and watch or listen together.</p>
+  </description>
+  <launchable type="desktop-id">dev.tinystream.app.desktop</launchable>
+  <url type="homepage">https://github.com/tinystream-dev/tinystream</url>
+  <url type="bugtracker">https://github.com/tinystream-dev/tinystream/issues</url>
+  <content_rating type="oars-1.1"/>
+</component>
