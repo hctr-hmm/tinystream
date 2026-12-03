@@ -2026,3 +2026,35 @@ async fn changed(ctx: &Context<'_>, ids: Vec<i64>) -> ApiResult<Vec<Download>> {
 
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn approval_cannot_apply_to_a_replacement_for_a_canceled_request() {
+        let pool = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!("./migrations").run(&pool).await.unwrap();
+        let mut db = pool.acquire().await.unwrap();
+        sqlx::query(
+            "INSERT INTO users (id, handle, username, password_hash, created_at) VALUES (1, 'user', 'user', '', 1)",
+        )
+        .execute(&mut *db)
+        .await
+        .unwrap();
+
+        let insert = "INSERT INTO requests (user_id, provider, provider_id, title, created_at, kind)
+                      VALUES (1, 'tmdb', ?, 'Movie', 1, 'movie') RETURNING id";
+        let original: i64 = sqlx::query_scalar(insert).bind("123").fetch_one(&mut *db).await.unwrap();
+        sqlx::query("DELETE FROM requests WHERE id = ?").bind(original).execute(&mut *db).await.unwrap();
+        let replacement: i64 = sqlx::query_scalar(insert).bind("456").fetch_one(&mut *db).await.unwrap();
+
+        assert!(decide_approval(&mut db, original, Some(1), None, Some("Movies")).await.is_err());
+        let state: String = sqlx::query_scalar("SELECT state FROM requests WHERE id = ?")
+            .bind(replacement)
+            .fetch_one(&mut *db)
+            .await
+            .unwrap();
+        assert_eq!(state, "pending");
+    }
+}
