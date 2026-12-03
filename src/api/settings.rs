@@ -314,7 +314,7 @@ impl SettingsMutation {
         if old.name != new_name {
             let mut tx = state.db.begin().await?;
 
-            for table in ["items", "skipped", "tracks", "albums", "artists"] {
+            for table in ["items", "skipped", "tracks", "albums", "artists", "requests", "movies", "series"] {
                 sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE {table} SET library = ? WHERE library = ?")))
                     .bind(&new_name)
                     .bind(&old.name)
