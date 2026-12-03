@@ -1071,6 +1071,7 @@ fn library_provider(state: &AppState, library: &str) -> ApiResult<Provider> {
 }
 
 async fn approve(state: &Arc<AppState>, id: i64, admin: Option<i64>, library: Option<String>) -> ApiResult<()> {
+    let decision = state.automation.request_decisions.lock().await;
     let (provider, provider_id, title, year, poster, overview, req_library, kind, status): (
         String,
         String,
@@ -1097,6 +1098,7 @@ async fn approve(state: &Arc<AppState>, id: i64, admin: Option<i64>, library: Op
     let config = state.config.current();
 
     if kind == "movie" {
+        drop(decision);
         let movie = movies::NewMovie::prepare(state, &library, provider, &provider_id).await.map_err(bad)?;
         let mut tx = state.db.begin().await?;
         decide_approval(&mut tx, id, admin, None, Some(&library)).await?;
@@ -1126,6 +1128,7 @@ async fn approve(state: &Arc<AppState>, id: i64, admin: Option<i64>, library: Op
         .map_err(bad)?;
         let mut db = state.db.acquire().await?;
         decide_approval(&mut db, id, admin, Some(series_id), None).await?;
+        drop(decision);
     }
 
     state.events.send(Event::RequestDecided { request_id: id, approved: true });
@@ -1158,6 +1161,7 @@ async fn decide_approval(
 }
 
 async fn decline(state: &AppState, id: i64, admin: &User, note: Option<String>) -> ApiResult<()> {
+    let decision = state.automation.request_decisions.lock().await;
     let result = sqlx::query(
         "UPDATE requests SET state = 'declined', note = COALESCE(?, note), decided_at = ?, decided_by = ?
          WHERE id = ? AND state = 'pending'",
@@ -1172,6 +1176,7 @@ async fn decline(state: &AppState, id: i64, admin: &User, note: Option<String>) 
     if result.rows_affected() == 0 {
         return Err(ApiError::conflict("this request is no longer pending"));
     }
+    drop(decision);
 
     tell_requester(state, id, admin, Err(note)).await;
     state.events.send(Event::RequestDecided { request_id: id, approved: false });
@@ -1992,6 +1997,7 @@ impl AutomationMutation {
 
     async fn delete_request(&self, ctx: &Context<'_>, id: i64) -> ApiResult<i64> {
         let (state, user) = (ctx.state(), ctx.user()?);
+        let decision = state.automation.request_decisions.lock().await;
 
         let owner: Option<(i64, String)> = sqlx::query_as("SELECT user_id, state FROM requests WHERE id = ?")
             .bind(id)
@@ -2012,6 +2018,7 @@ impl AutomationMutation {
         if deleted.rows_affected() == 0 {
             return Err(ApiError::conflict("this request is no longer pending"));
         }
+        drop(decision);
         state.events.send(Event::RequestsChanged);
         Ok(id)
     }

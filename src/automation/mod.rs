@@ -32,12 +32,18 @@ use crate::state::AppState;
 pub struct Automation {
     pub engine: engine::Engine,
     pub sources: Sources,
+    pub request_decisions: tokio::sync::Mutex<()>,
     wake: Notify,
 }
 
 impl Automation {
     pub fn new(config: &Config) -> anyhow::Result<Self> {
-        Ok(Self { engine: engine::Engine::start(config)?, sources: Sources::new(), wake: Notify::new() })
+        Ok(Self {
+            engine: engine::Engine::start(config)?,
+            sources: Sources::new(),
+            request_decisions: tokio::sync::Mutex::new(()),
+            wake: Notify::new(),
+        })
     }
 
     pub fn wake(&self) {
