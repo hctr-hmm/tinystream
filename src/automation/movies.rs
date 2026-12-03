@@ -128,7 +128,7 @@ fn matches(title: &str, year: Option<i64>, require_year: bool, candidate: &str) 
     (rest.is_empty() || TAG.is_match(rest)) && !EXTRA.is_match(rest)
 }
 
-async fn find_release(state: &Arc<AppState>, movie: &Movie) -> anyhow::Result<()> {
+async fn find_release(state: &Arc<AppState>, movie: &Movie, feed: &[Release]) -> anyhow::Result<()> {
     let config = state.config.current();
     let Some(library) = config.library(&movie.library).filter(|l| l.managed) else { return Ok(()) };
     let profile = library
@@ -148,35 +148,27 @@ async fn find_release(state: &Arc<AppState>, movie: &Movie) -> anyhow::Result<()
     let names: Vec<_> = titles.iter().map(|t| release::normalize(t)).collect();
     let sources = &state.automation.sources;
     let mut tasks = Vec::new();
-    for source in config.sources.iter().filter(|s| s.enabled) {
-        let queries: Vec<_> =
-            if Sources::can_search(source) { titles.iter().take(2).map(Some).collect() } else { vec![None] };
-        for query in queries {
-            tasks.push(async move {
-                match query {
-                    Some(query) => sources.search(source, query).await,
-                    None => sources.feed(source).await,
-                }
-            });
+    for source in config.sources.iter().filter(|s| s.enabled && Sources::can_search(s)) {
+        for query in titles.iter().take(2) {
+            tasks.push(sources.search(source, query));
         }
     }
 
-    let mut candidates: Vec<(i64, Release)> = Vec::new();
+    let mut searched = Vec::new();
     for result in futures::future::join_all(tasks).await {
-        let releases = match result {
-            Ok(releases) => releases,
-            Err(error) => {
-                tracing::warn!("searching for movie {}: {error:#}", movie.id);
-                continue;
-            },
-        };
-        for r in releases {
-            let candidate = release::normalized_name(&r.title);
-            if names.iter().any(|t| matches(t, movie.year, movie.provider == "tmdb", &candidate)) {
-                let verdict = rules.judge_movie(&r, &release::attributes(&r.title));
-                if verdict.accepted && verdict.warnings.is_empty() {
-                    candidates.push((verdict.score, r));
-                }
+        match result {
+            Ok(releases) => searched.extend(releases),
+            Err(error) => tracing::warn!("searching for movie {}: {error:#}", movie.id),
+        }
+    }
+
+    let mut candidates = Vec::new();
+    for r in searched.iter().chain(feed) {
+        let candidate = release::normalized_name(&r.title);
+        if names.iter().any(|t| matches(t, movie.year, movie.provider == "tmdb", &candidate)) {
+            let verdict = rules.judge_movie(r, &release::attributes(&r.title));
+            if verdict.accepted && verdict.warnings.is_empty() {
+                candidates.push((verdict.score, r));
             }
         }
     }
@@ -188,7 +180,13 @@ async fn find_release(state: &Arc<AppState>, movie: &Movie) -> anyhow::Result<()
         }
         match grab(
             state,
-            Grab { release, movie_id: Some(movie.id), series_id: None, episodes: Vec::new(), requested_by: None },
+            Grab {
+                release: release.clone(),
+                movie_id: Some(movie.id),
+                series_id: None,
+                episodes: Vec::new(),
+                requested_by: None,
+            },
         )
         .await
         {
@@ -284,8 +282,24 @@ pub async fn search_due(state: &Arc<AppState>) -> anyhow::Result<()> {
     .fetch_all(&state.db)
     .await?;
 
+    if due.is_empty() {
+        return Ok(());
+    }
+
+    let feeds = futures::future::join_all(
+        config.sources.iter().filter(|s| s.enabled).map(|s| async move { (s, state.automation.sources.feed(s).await) }),
+    )
+    .await;
+    let mut feed = Vec::new();
+    for (source, result) in feeds {
+        match result {
+            Ok(releases) => feed.extend(releases),
+            Err(error) => tracing::warn!("reading {}'s movie feed: {error:#}", source.name),
+        }
+    }
+
     for movie in due {
-        if let Err(error) = find_release(state, &movie).await {
+        if let Err(error) = find_release(state, &movie, &feed).await {
             tracing::warn!("searching for movie {}: {error:#}", movie.id);
         }
         let wait = config.automation.rss_interval.as_secs().max(300) as i64;
