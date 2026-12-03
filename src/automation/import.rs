@@ -38,21 +38,24 @@ async fn fail(state: &AppState, id: i64, why: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub async fn run(state: &Arc<AppState>, id: i64) -> anyhow::Result<()> {
-    let (hash, name, series_id, movie_id, episodes, save_path, seeding): (
-        String,
-        String,
-        Option<i64>,
-        Option<i64>,
-        String,
-        String,
-        Option<String>,
-    ) = sqlx::query_as(
-        "SELECT hash, name, series_id, movie_id, episodes, save_path, seeding FROM downloads WHERE id = ?",
+pub async fn run(state: &Arc<AppState>, id: i64, retry: bool) -> anyhow::Result<()> {
+    let Some(_import) = state.automation.engine.begin_import(id) else { return Ok(()) };
+    type Download = (String, String, Option<i64>, Option<i64>, String, String, Option<String>);
+    let download: Option<Download> = sqlx::query_as(
+        "SELECT hash, name, series_id, movie_id, episodes, save_path, seeding FROM downloads
+         WHERE id = ? AND state IN ('seeding', 'paused', 'done') AND (? OR import_state = 'pending')",
     )
     .bind(id)
-    .fetch_one(&state.db)
+    .bind(retry)
+    .fetch_optional(&state.db)
     .await?;
+    let Some((hash, name, series_id, movie_id, episodes, save_path, seeding)) = download else { return Ok(()) };
+    if retry {
+        sqlx::query("UPDATE downloads SET import_state = 'pending', import_error = NULL WHERE id = ?")
+            .bind(id)
+            .execute(&state.db)
+            .await?;
+    }
 
     if series_id.is_none() && movie_id.is_none() {
         sqlx::query(

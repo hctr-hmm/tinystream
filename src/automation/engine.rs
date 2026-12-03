@@ -23,8 +23,20 @@ pub struct Engine {
     killed: AtomicBool,
     listen: Mutex<Option<String>>,
     listen_error: Mutex<Option<String>>,
+    importing: Mutex<HashSet<i64>>,
 
     turn: tokio::sync::Mutex<bool>,
+}
+
+pub(super) struct ImportGuard<'a> {
+    importing: &'a Mutex<HashSet<i64>>,
+    id: i64,
+}
+
+impl Drop for ImportGuard<'_> {
+    fn drop(&mut self) {
+        self.importing.lock().unwrap().remove(&self.id);
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -183,12 +195,18 @@ impl Engine {
             killed: AtomicBool::new(false),
             listen: Mutex::new(None),
             listen_error: Mutex::new(None),
+            importing: Mutex::new(HashSet::new()),
             turn: tokio::sync::Mutex::new(false),
         })
     }
 
     pub fn add(&self, params: &lt::AddParams) -> anyhow::Result<String> {
         self.session.add(params).map_err(|e| anyhow::anyhow!("{}", e.what()))
+    }
+
+    pub(super) fn begin_import(&self, id: i64) -> Option<ImportGuard<'_>> {
+        let started = self.importing.lock().unwrap().insert(id);
+        started.then(|| ImportGuard { importing: &self.importing, id })
     }
 
     pub(super) async fn download_turn(&self) -> anyhow::Result<tokio::sync::MutexGuard<'_, bool>> {
@@ -423,21 +441,6 @@ async fn handle_events(state: &Arc<AppState>, engine: &Engine) -> anyhow::Result
 
                 if updated > 0 {
                     state.events.send(Event::DownloadsChanged);
-
-                    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM downloads WHERE hash = ?")
-                        .bind(&e.hash)
-                        .fetch_optional(&state.db)
-                        .await?;
-
-                    if let Some(id) = id {
-                        let state = state.clone();
-
-                        tokio::spawn(async move {
-                            if let Err(err) = super::import::run(&state, id).await {
-                                tracing::error!("importing download {id}: {err:#}");
-                            }
-                        });
-                    }
                 }
             },
             2 => {
@@ -476,6 +479,36 @@ async fn handle_events(state: &Arc<AppState>, engine: &Engine) -> anyhow::Result
     Ok(())
 }
 
+async fn schedule_pending_imports(state: &Arc<AppState>, statuses: &[lt::Status]) -> anyhow::Result<()> {
+    let ready: Vec<_> =
+        statuses.iter().filter(|s| s.has_metadata && matches!(s.state, 4 | 5)).map(|s| &s.hash).collect();
+    let incomplete: Vec<_> = statuses.iter().filter(|s| s.has_metadata && s.state == 3).map(|s| &s.hash).collect();
+    if ready.is_empty() && incomplete.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM downloads d WHERE state IN ('seeding', 'paused') AND import_state = 'pending'
+         AND (hash IN (SELECT value FROM json_each(?)) OR (
+             movie_id IS NOT NULL AND hash IN (SELECT value FROM json_each(?))
+             AND EXISTS (SELECT 1 FROM file_ops WHERE batch = 'import-' || d.id AND kind = 'move' AND undone_at IS NULL)
+         ))",
+    )
+    .bind(serde_json::to_string(&ready)?)
+    .bind(serde_json::to_string(&incomplete)?)
+    .fetch_all(&state.db)
+    .await?;
+
+    for id in ids {
+        let state = state.clone();
+        tokio::spawn(async move {
+            if let Err(error) = super::import::run(&state, id, false).await {
+                tracing::error!("importing download {id}: {error:#}");
+            }
+        });
+    }
+    Ok(())
+}
+
 pub fn spawn(state: Arc<AppState>) {
     tokio::spawn(async move {
         let engine = &state.automation.engine;
@@ -509,6 +542,10 @@ pub fn spawn(state: Arc<AppState>) {
 
             if let Err(e) = handle_events(&state, engine).await {
                 tracing::error!("torrent events: {e:#}");
+            }
+
+            if let Err(e) = schedule_pending_imports(&state, &statuses).await {
+                tracing::error!("pending imports: {e:#}");
             }
 
             if last_rules.elapsed() > Duration::from_secs(30) {
