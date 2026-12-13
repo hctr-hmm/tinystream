@@ -245,6 +245,10 @@ impl AuthMutation {
         let wrong = || ApiError::new(StatusCode::UNAUTHORIZED, message);
         guess(ctx)?;
 
+        if password.len() > auth::MAX_PASSWORD_BYTES {
+            return Err(wrong());
+        }
+
         let Some((id, hash)) = account(ctx.state(), username, profile).await? else {
             auth::verify_nobody(password).await;
             return Err(wrong());
@@ -362,7 +366,7 @@ impl AuthMutation {
         let wa = passkeys::webauthn_for(&ctx.session().headers)?;
         let existing = keys_of(state, user.id).await?.into_iter().map(|(_, k)| k).collect();
         let handle = Uuid::parse_str(&user.handle).map_err(|e| ApiError::from(anyhow::anyhow!(e)))?;
-        let name = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Passkey".into());
+        let name = passkeys::validate_name(name.as_deref())?;
 
         let (challenge, options) =
             passkeys::start_registration(&state.passkeys, &wa, user.id, handle, &user.username, name, existing)?;

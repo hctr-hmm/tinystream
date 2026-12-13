@@ -42,6 +42,26 @@ const TTL: Duration = Duration::from_secs(300);
 const MAX_PENDING: usize = 1000;
 
 const LOGIN_FAILED: &str = "that passkey didn't work";
+const MAX_NAME_CHARS: usize = 64;
+
+pub fn validate_name(name: Option<&str>) -> ApiResult<String> {
+    let Some(raw) = name else { return Ok("Passkey".into()) };
+    let trimmed = raw.trim();
+
+    if trimmed.is_empty() {
+        return Ok("Passkey".into());
+    }
+
+    if trimmed.len() > MAX_NAME_CHARS * 4 || trimmed.chars().count() > MAX_NAME_CHARS {
+        return Err(ApiError::bad_request("pick a passkey name (up to 64 characters)"));
+    }
+
+    if trimmed.chars().any(char::is_control) {
+        return Err(ApiError::bad_request("passkey names can't contain control characters"));
+    }
+
+    Ok(trimmed.to_string())
+}
 
 impl Challenges {
     fn put(&self, pending: Pending) -> String {
@@ -224,5 +244,16 @@ mod tests {
 
         assert_eq!(challenges.pending.lock().unwrap().len(), MAX_PENDING);
         assert!(challenges.take(&first).is_none());
+    }
+
+    #[test]
+    fn validate_name_trims_and_rejects_invalid_values() {
+        assert_eq!(validate_name(None).unwrap(), "Passkey");
+        assert_eq!(validate_name(Some("   ")).unwrap(), "Passkey");
+        assert_eq!(validate_name(Some("  Laptop Key  ")).unwrap(), "Laptop Key");
+        assert_eq!(validate_name(Some(&"a".repeat(MAX_NAME_CHARS))).unwrap().len(), MAX_NAME_CHARS);
+        assert!(validate_name(Some(&"a".repeat(MAX_NAME_CHARS + 1))).is_err());
+        assert!(validate_name(Some("Laptop\nKey")).is_err());
+        assert!(validate_name(Some("Laptop\x1b[31mKey")).is_err());
     }
 }
