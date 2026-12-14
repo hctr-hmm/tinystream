@@ -73,10 +73,21 @@ impl Subtitles {
         let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
 
         for i in r.images {
-            x0 = x0.min(i.x.max(0));
-            y0 = y0.min(i.y.max(0));
-            x1 = x1.max((i.x + i.w).min(self.frame.0));
-            y1 = y1.max((i.y + i.h).min(self.frame.1));
+            if i.color().a == 0 || i.w <= 0 || i.h <= 0 {
+                continue;
+            }
+
+            let ix0 = i.x.max(0);
+            let ix1 = i.x.saturating_add(i.w).min(self.frame.0);
+            let iy0 = i.y.max(0);
+            let iy1 = i.y.saturating_add(i.h).min(self.frame.1);
+
+            if ix0 < ix1 && iy0 < iy1 {
+                x0 = x0.min(ix0);
+                y0 = y0.min(iy0);
+                x1 = x1.max(ix1);
+                y1 = y1.max(iy1);
+            }
         }
 
         self.area = if x0 < x1 && y0 < y1 { Area { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } } else { Area::default() };
@@ -99,7 +110,7 @@ impl Subtitles {
                 i.color(),
                 i.mask(),
                 i.stride(),
-                (i.x - self.area.x, i.y - self.area.y),
+                (i.x.saturating_sub(self.area.x), i.y.saturating_sub(self.area.y)),
                 (i.w, i.h),
             );
         }
@@ -124,8 +135,12 @@ fn blend(
         return;
     }
 
-    let (xa, xb) = (at.0.max(0), (at.0 + mw).min(w));
-    let (ya, yb) = (at.1.max(0), (at.1 + mh).min(h));
+    let (xa, xb) = (at.0.max(0), at.0.saturating_add(mw).min(w));
+    let (ya, yb) = (at.1.max(0), at.1.saturating_add(mh).min(h));
+
+    if xa >= xb || ya >= yb {
+        return;
+    }
 
     for y in ya..yb {
         let src = &mask[(y - at.1) as usize * pitch..];
@@ -327,6 +342,14 @@ mod tests {
     }
 
     #[test]
+    fn skips_masks_outside_the_bitmap() {
+        let mut px = [0; 4];
+        blend(&mut px, (1, 1), 4, GREEN, &[], 2, (i32::MAX, 0), (2, 1));
+        blend(&mut px, (1, 1), 4, GREEN, &[], 2, (i32::MIN, 0), (2, 1));
+        assert_eq!(px, [0; 4]);
+    }
+
+    #[test]
     fn renders_only_what_changed() {
         let font =
             include_bytes!("../../../modules/player/android/src/main/assets/subtitles/LiberationSans-Regular.ttf");
@@ -339,5 +362,22 @@ mod tests {
         assert!(s.render(1600, false).is_none());
         assert_eq!(s.render(1600, true), Some(a));
         assert_eq!(s.render(2500, false), Some(Area::default()));
+    }
+
+    #[test]
+    fn transparent_dialogue_does_not_expand_bitmap() {
+        let font =
+            include_bytes!("../../../modules/player/android/src/main/assets/subtitles/LiberationSans-Regular.ttf");
+        let mut s = Subtitles::open(SCRIPT, &[], font).unwrap();
+        s.resize((640, 360), (640, 360), (0, 0, 0, 0));
+        let base = s.render(1500, true).unwrap();
+        let mut script = SCRIPT.to_vec();
+        script.extend_from_slice(
+            br"Dialogue: 1,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\an7\pos(10,10)\alpha&HFF&\bord0\shad0}Hidden",
+        );
+        script.push(b'\n');
+        let mut s = Subtitles::open(&script, &[], font).unwrap();
+        s.resize((640, 360), (640, 360), (0, 0, 0, 0));
+        assert_eq!(s.render(1500, true), Some(base));
     }
 }
