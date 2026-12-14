@@ -17,8 +17,22 @@ action=install
 
 while [ $# -gt 0 ]; do
     case "$1" in
-        --prefix) prefix=${2:?--prefix needs a directory}; shift 2 ;;
-        --prefix=*) prefix=${1#--prefix=}; shift ;;
+        --prefix)
+            if [ $# -lt 2 ] || [ -z "$2" ]; then
+                echo "--prefix needs a directory" >&2
+                exit 1
+            fi
+            prefix=$2
+            shift 2
+            ;;
+        --prefix=*)
+            prefix=${1#--prefix=}
+            if [ -z "$prefix" ]; then
+                echo "--prefix needs a directory" >&2
+                exit 1
+            fi
+            shift
+            ;;
         --uninstall) action=uninstall; shift ;;
         -h | --help) sed -n '4,10s/^# \{0,1\}//p' "$0"; exit 0 ;;
         *) echo "unknown option: $1 (see --help)" >&2; exit 1 ;;
@@ -26,9 +40,13 @@ while [ $# -gt 0 ]; do
 done
 
 case "$prefix" in
+    *[[:cntrl:]]*) echo "--prefix cannot contain control characters" >&2; exit 1 ;;
     /*) ;;
     *) prefix=$(pwd)/$prefix ;;
 esac
+while [ "$prefix" != "/" ] && [ "${prefix%/}" != "$prefix" ]; do
+    prefix=${prefix%/}
+done
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=${DESTDIR:-}$prefix
@@ -67,7 +85,23 @@ fi
 
 install -Dm755 "$here/cobia-desktop" "$bin/cobia-desktop"
 install -d "$share/applications"
-sed "s|^Exec=cobia-desktop|Exec=\"$prefix/bin/cobia-desktop\"|" "$here/$id.desktop" > "$share/applications/$id.desktop"
+PREFIX="${prefix%/}" awk '
+    index($0, "Exec=cobia-desktop") == 1 {
+        path = ENVIRON["PREFIX"] "/bin/cobia-desktop"
+        # GIO checks the executable before expanding %% in the arguments.
+        printf "Exec=%s\"", (index(path, "%") ? "/usr/bin/env " : "")
+        for (i = 1; i <= length(path); i++) {
+            c = substr(path, i, 1)
+            if (c == "\\") printf "\\\\\\\\"
+            else if (c == "%") printf "%%%%"
+            else if (c == "\"" || c == "$" || c == "`") printf "\\\\%s", c
+            else printf "%s", c
+        }
+        print "\"" substr($0, length("Exec=cobia-desktop") + 1)
+        next
+    }
+    { print }
+' "$here/$id.desktop" > "$share/applications/$id.desktop"
 chmod 644 "$share/applications/$id.desktop"
 install -Dm644 "$here/$id.metainfo.xml" "$share/metainfo/$id.metainfo.xml"
 for icon in $(icons); do
