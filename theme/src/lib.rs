@@ -74,11 +74,15 @@ impl Color {
     }
 
     pub fn opaque(self) -> bool {
-        self.a == OPAQUE
+        self.a >= OPAQUE
     }
 
     fn alpha(self, a: u16) -> Self {
         Self { a, ..self }
+    }
+
+    fn clamp_alpha(self) -> Self {
+        self.alpha(self.a.min(OPAQUE))
     }
 
     /// `#rrggbb`, or `rgb(r g b / a)` for anything see-through.
@@ -178,7 +182,7 @@ impl Scheme {
 
     /// Every token, with the overrides applied. Frozen for `ts1`.
     pub fn tokens(&self) -> Tokens {
-        let [canvas, ink, accent, danger, ok, info, warn, highlight, social] = self.seeds;
+        let [canvas, ink, accent, danger, ok, info, warn, highlight, social] = self.seeds.map(Color::clamp_alpha);
         let dark = self.dark();
         let glow = if dark { Color::WHITE } else { Color::BLACK };
 
@@ -219,8 +223,8 @@ impl Scheme {
             Color::BLACK,
         ];
 
-        for (&i, &c) in &self.overrides {
-            t[i] = c;
+        for (&i, &c) in self.overrides.range(..TOKENS.len()) {
+            t[i] = c.clamp_alpha();
         }
 
         t
@@ -228,17 +232,17 @@ impl Scheme {
 
     /// `ts1.<payload>`: what the scheme is, without its name.
     pub fn code(&self) -> String {
-        let mut bytes = Vec::with_capacity(SEEDS.len() * 3 + self.overrides.len() * 6);
+        let mut bytes = Vec::with_capacity(SEEDS.len() * 3 + self.overrides.len().min(TOKENS.len()) * 6);
 
         for c in self.seeds {
             bytes.extend([c.r, c.g, c.b]);
         }
 
-        for (&i, &c) in &self.overrides {
+        for (&i, &c) in self.overrides.range(..TOKENS.len()) {
             let alpha = if c.opaque() { 0 } else { 0x80 };
             bytes.extend([i as u8 | alpha, c.r, c.g, c.b]);
 
-            if !c.opaque() {
+            if alpha != 0 {
                 bytes.extend(c.a.to_be_bytes());
             }
         }
@@ -434,7 +438,7 @@ pub fn contrast_warnings(tokens: &Tokens) -> Vec<ContrastWarning> {
 
 /// `top` painted over an opaque `bottom`.
 fn over(top: Color, bottom: Color) -> Color {
-    let a = top.a as u32;
+    let a = top.a.min(OPAQUE) as u32;
     let ch = |t: u8, b: u8| ((t as u32 * a + b as u32 * (1000 - a) + 500) / 1000) as u8;
     Color::rgb(ch(top.r, bottom.r), ch(top.g, bottom.g), ch(top.b, bottom.b))
 }
@@ -602,5 +606,39 @@ mod tests {
             let warnings = contrast_warnings(&b.scheme.tokens());
             assert!(warnings.is_empty(), "{}: {:?}", b.id, warnings.iter().map(|w| w.foreground).collect::<Vec<_>>());
         }
+    }
+
+    #[test]
+    fn clamps_alpha_above_opaque() {
+        let over_alpha = Color { r: 0x12, g: 0x34, b: 0x56, a: 1500 };
+        assert!(over_alpha.opaque());
+        assert_eq!(over_alpha.to_string(), "#123456");
+        assert_eq!(over(over_alpha, Color::WHITE), Color::rgb(0x12, 0x34, 0x56));
+
+        let mut scheme = grey();
+        let ink = token_index("ink").unwrap();
+        scheme.overrides.insert(ink, Color { r: 0xEB, g: 0xEB, b: 0xEA, a: 1500 });
+
+        let mut tokens = scheme.tokens();
+        assert_eq!(tokens[ink], Color::rgb(0xEB, 0xEB, 0xEA));
+        tokens[ink].a = u16::MAX;
+        assert!(contrast_warnings(&tokens).is_empty());
+
+        let (decoded, _) = Scheme::decode(&scheme.code()).unwrap();
+        assert_eq!(decoded.overrides.get(&ink), Some(&Color::rgb(0xEB, 0xEB, 0xEA)));
+    }
+
+    #[test]
+    fn ignores_out_of_range_overrides() {
+        let mut scheme = grey();
+        let baseline_tokens = scheme.tokens();
+        let baseline_code = scheme.code();
+
+        scheme.overrides.insert(TOKENS.len(), Color::WHITE);
+        scheme.overrides.insert(usize::MAX, Color::BLACK.alpha(500));
+
+        assert_eq!(scheme.tokens(), baseline_tokens);
+        assert_eq!(scheme.code(), baseline_code);
+        assert_eq!(Scheme::decode(&scheme.code()).unwrap().0, grey());
     }
 }
