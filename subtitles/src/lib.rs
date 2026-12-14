@@ -96,9 +96,13 @@ impl Subtitles {
 
     /// What's showing at `ms`, or nothing when that's what showed last time (unless `force`).
     pub fn render(&mut self, ms: f64, force: bool) -> Option<Frame> {
+        if !ms.is_finite() || self.frame.0 <= 0 || self.frame.1 <= 0 {
+            return None;
+        }
+
         let images: &[Image] = match &self.track {
             Some(track) => {
-                let r = self.renderer.render(track, ms as i64);
+                let r = self.renderer.render(track, ms.round() as i64);
 
                 if !r.changed && !force {
                     return None;
@@ -228,6 +232,38 @@ mod tests {
         assert!(s.render(1600.0, false).is_none());
         assert!(s.render(1600.0, true).is_some());
         assert_eq!(s.render(2500.0, false).unwrap().width, 0);
+    }
+
+    #[test]
+    fn skips_invalid_frame_dimensions() {
+        let mut s = subtitles();
+
+        for (width, height) in [(0, 360), (640, 0), (-1, 360), (640, -1)] {
+            s.resize(width, height, 640, 360, 0, 0, 0, 0);
+            assert!(s.render(1500.0, false).is_none());
+            assert!(s.render(1500.0, true).is_none());
+        }
+    }
+
+    #[test]
+    fn non_finite_times_do_not_render_or_change_the_previous_frame() {
+        let mut s = subtitles();
+        let script = std::str::from_utf8(SCRIPT).unwrap().replace("0:00:01.00", "0:00:00.00");
+        s.set_track(script.as_bytes()).unwrap();
+
+        assert!(s.render(f64::NAN, false).is_none());
+        assert!(s.render(0.0, false).unwrap().width > 0);
+        for ms in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(s.render(ms, true).is_none());
+        }
+        assert!(s.render(0.0, false).is_none());
+    }
+
+    #[test]
+    fn rounds_to_the_nearest_millisecond() {
+        let mut s = subtitles();
+        assert_eq!(s.render(999.4, true).unwrap().width, 0);
+        assert!(s.render(999.9, false).unwrap().width > 0);
     }
 
     #[test]
