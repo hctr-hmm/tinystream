@@ -228,3 +228,49 @@ fn undoes_a_fade_into_what_changed() {
     assert_eq!(rest.len() / 2, 22050 - back as usize);
     assert!(alone[back as usize * 2..].iter().zip(&rest).all(|(x, y)| (x - y).abs() < 1e-3));
 }
+
+#[test]
+fn emits_an_error_when_a_later_range_is_short() {
+    struct ShortSecondRange(Vec<u8>);
+    impl RangeSource for ShortSecondRange {
+        fn len(&self) -> io::Result<u64> {
+            Ok(self.0.len() as u64)
+        }
+
+        fn read_range(&self, start: u64, end: u64) -> io::Result<Vec<u8>> {
+            let end = if start == 0 { end + 1 } else { end - 1023 };
+            Ok(self.0[start as usize..end as usize].to_vec())
+        }
+    }
+
+    let size = 600_000u32;
+    let mut wave = Vec::new();
+    wave.extend_from_slice(b"RIFF");
+    wave.extend_from_slice(&(size + 36).to_le_bytes());
+    wave.extend_from_slice(b"WAVEfmt ");
+    wave.extend_from_slice(&16u32.to_le_bytes());
+    wave.extend_from_slice(&1u16.to_le_bytes());
+    wave.extend_from_slice(&1u16.to_le_bytes());
+    wave.extend_from_slice(&44100u32.to_le_bytes());
+    wave.extend_from_slice(&88200u32.to_le_bytes());
+    wave.extend_from_slice(&2u16.to_le_bytes());
+    wave.extend_from_slice(&16u16.to_le_bytes());
+    wave.extend_from_slice(b"data");
+    wave.extend_from_slice(&size.to_le_bytes());
+    wave.resize(44 + size as usize, 0);
+
+    let mut seq = Sequencer::new(44100);
+    let broken = Item {
+        key: "short".into(),
+        source: Arc::new(ShortSecondRange(wave)),
+        size: 0,
+        ext: "wav".into(),
+        gain: 1.0,
+        crossfade: 0.0,
+    };
+    seq.play(vec![broken, item("a", "a.flac")], 0.0, 0);
+    drain(&mut seq, 4096);
+    let events = seq.events();
+    assert!(matches!(events.first(), Some(Event::Mark { key, .. }) if key == "short"), "{events:?}");
+    assert!(events.iter().any(|e| matches!(e, Event::Error { key, .. } if key == "short")), "{events:?}");
+}
