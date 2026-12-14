@@ -386,9 +386,7 @@ fn extract_all(video: &Path, cache_dir: &Path, target_index: usize) -> anyhow::R
 
 /// Readers mustn't see a track half written, or the browser keeps it for an hour.
 fn write_whole(file: &Path, contents: String) -> std::io::Result<()> {
-    let tmp = file.with_extension("part");
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, file)
+    super::write_cache(file, contents)
 }
 
 fn ass_header(extradata: &str) -> String {

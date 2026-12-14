@@ -75,6 +75,45 @@ pub struct MediaService {
     previews: tokio::sync::Semaphore,
 }
 
+pub(crate) fn remove_finished<K, Q, V>(jobs: &Mutex<HashMap<K, Arc<OnceCell<V>>>>, key: &Q, cell: &Arc<OnceCell<V>>)
+where
+    K: Eq + std::hash::Hash + std::borrow::Borrow<Q>,
+    Q: Eq + std::hash::Hash + ?Sized,
+{
+    let mut jobs = jobs.lock().unwrap();
+    if jobs.get(key).is_some_and(|job| Arc::ptr_eq(job, cell)) {
+        jobs.remove(key);
+    }
+}
+
+pub(crate) struct CachePart(PathBuf);
+
+impl CachePart {
+    pub(crate) fn new(file: &Path) -> Self {
+        Self(file.with_extension(format!("{}.part", uuid::Uuid::new_v4())))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+
+    pub(crate) fn publish(self, file: &Path) -> std::io::Result<()> {
+        std::fs::rename(self.path(), file)
+    }
+}
+
+impl Drop for CachePart {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(self.path());
+    }
+}
+
+fn write_cache(file: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let tmp = CachePart::new(file);
+    std::fs::write(tmp.path(), contents)?;
+    tmp.publish(file)
+}
+
 fn mtime(path: &Path) -> i64 {
     std::fs::metadata(path)
         .and_then(|m| m.modified())
@@ -143,9 +182,7 @@ impl MediaService {
         let p = path.to_path_buf();
         let jpeg = tokio::task::spawn_blocking(move || thumb::capture(&p, 640)).await??;
         std::fs::create_dir_all(file.parent().unwrap())?;
-        let tmp = file.with_extension("part");
-        std::fs::write(&tmp, jpeg)?;
-        std::fs::rename(&tmp, &file)?;
+        write_cache(&file, jpeg)?;
         Ok(file)
     }
 
@@ -167,9 +204,7 @@ impl MediaService {
         let p = path.to_path_buf();
         let jpeg = tokio::task::spawn_blocking(move || thumb::preview(&p, at as f64, 256)).await??;
         std::fs::create_dir_all(file.parent().unwrap())?;
-        let tmp = file.with_extension("part");
-        std::fs::write(&tmp, jpeg)?;
-        std::fs::rename(&tmp, &file)?;
+        write_cache(&file, jpeg)?;
         Ok(file)
     }
 
@@ -220,18 +255,22 @@ impl MediaService {
                 let (p, cache) = (path.to_path_buf(), self.cache_dir.clone());
 
                 async move {
-                    let first = embedded.first().copied().unwrap_or(0);
+                    tokio::task::spawn_blocking(move || {
+                        if let Some(first) = embedded.into_iter().find(|&i| !subs::is_cached(&p, i, &cache)) {
+                            subs::load(&p, &format!("s{first}"), &cache)?;
+                        }
 
-                    tokio::task::spawn_blocking(move || subs::load(&p, &format!("s{first}"), &cache).map(|_| ()))
-                        .await
-                        .map_err(|e| e.to_string())?
-                        .map_err(|e| format!("{e:#}"))
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e: anyhow::Error| format!("{e:#}"))
                 }
             })
             .await
             .clone();
 
-        self.extractions.lock().unwrap().remove(path);
+        remove_finished(&self.extractions, path, &cell);
         result.map_err(anyhow::Error::msg)
     }
 }
@@ -239,6 +278,40 @@ impl MediaService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_cache_waiter_cannot_remove_a_replacement_job() {
+        let first = Arc::new(OnceCell::new_with(Some(())));
+        let replacement = Arc::new(OnceCell::new());
+        let jobs = Mutex::new(HashMap::from([("track", first.clone())]));
+
+        remove_finished(&jobs, &"track", &first);
+        jobs.lock().unwrap().insert("track", replacement.clone());
+        remove_finished(&jobs, &"track", &first);
+        assert!(jobs.lock().unwrap().get("track").is_some_and(|job| Arc::ptr_eq(job, &replacement)));
+        remove_finished(&jobs, &"track", &replacement);
+        assert!(jobs.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn concurrent_cache_writers_stage_independent_files() {
+        let dir = std::env::temp_dir().join(format!("cobia-cache-write-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("thumbnail.jpg");
+        let first = CachePart::new(&file);
+        let second = CachePart::new(&file);
+        std::fs::write(first.path(), b"first writer").unwrap();
+        std::fs::write(second.path(), b"second writer").unwrap();
+        let published = first.publish(&file).and_then(|()| std::fs::read(&file));
+        let other_writer = std::fs::read(second.path());
+        drop(second);
+        let entries = std::fs::read_dir(&dir).unwrap().count();
+        std::fs::remove_dir_all(dir).unwrap();
+
+        assert_eq!(published.unwrap(), b"first writer");
+        assert_eq!(other_writer.unwrap(), b"second writer");
+        assert_eq!(entries, 1);
+    }
 
     #[tokio::test]
     async fn cached_probes_refresh_external_subtitles() {

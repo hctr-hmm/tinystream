@@ -4,7 +4,7 @@
 
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::ptr;
 
 use anyhow::{Context, bail};
@@ -153,8 +153,8 @@ pub fn png(r: &ffi::AVSubtitleRect) -> anyhow::Result<Vec<u8>> {
 pub struct Extraction {
     decoder: Option<Decoder>,
     canvas: (i32, i32),
-    part: PathBuf,
     file: BufWriter<File>,
+    part: super::CachePart,
     offsets: Vec<u64>,
     cues: Vec<Cue>,
     failed: bool,
@@ -198,8 +198,8 @@ impl Extraction {
             .inspect_err(|e| tracing::warn!("can't read subtitle track #{}: {e:#}", st.index))
             .ok();
 
-        let part = pictures.with_extension("part");
-        let file = BufWriter::new(File::create(&part)?);
+        let part = super::CachePart::new(pictures);
+        let file = BufWriter::new(File::create(part.path())?);
         Ok(Self { decoder, canvas, part, file, offsets: vec![0], cues: Vec::new(), failed: false })
     }
 
@@ -243,7 +243,7 @@ impl Extraction {
 
         self.file.write_all(&(self.offsets.len() as u64 - 1).to_le_bytes())?;
         self.file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&self.part, pictures)?;
+        self.part.publish(pictures)?;
 
         let (width, height) = self.cues.first().map_or(self.canvas, |c| c.canvas);
         let ms = |t: f64| (t * 1000.0).round() / 1000.0;

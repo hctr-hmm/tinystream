@@ -1292,11 +1292,11 @@ pub(super) async fn flac_copy(state: &AppState, track: &Track) -> ApiResult<Trac
                 state.media.busy.hold(),
             );
 
-            let tmp = file.with_extension("part");
+            let tmp = crate::media::CachePart::new(&file);
 
             let write = async {
                 tokio::fs::create_dir_all(file.parent().unwrap()).await?;
-                let mut out = tokio::fs::File::create(&tmp).await?;
+                let mut out = tokio::fs::File::from_std(std::fs::File::create(tmp.path())?);
                 let mut rx = rx;
 
                 while let Some(chunk) = rx.recv().await {
@@ -1304,13 +1304,11 @@ pub(super) async fn flac_copy(state: &AppState, track: &Track) -> ApiResult<Trac
                 }
 
                 tokio::io::AsyncWriteExt::flush(&mut out).await?;
-                tokio::fs::rename(&tmp, &file).await
+                drop(out);
+                tmp.publish(&file)
             };
 
-            write.await.map_err(|e: std::io::Error| {
-                let _ = std::fs::remove_file(&tmp);
-                format!("{e}")
-            })?;
+            write.await.map_err(|e| e.to_string())?;
 
             copies::prune(state).await;
             Ok(())
@@ -1318,7 +1316,7 @@ pub(super) async fn flac_copy(state: &AppState, track: &Track) -> ApiResult<Trac
         .await
         .clone();
 
-    state.music.copies.lock().unwrap().remove(&file);
+    crate::media::remove_finished(&state.music.copies, &file, &cell);
     made.map_err(|e| ApiError::from(anyhow::anyhow!("can't convert {}: {e}", track.path)))?;
     let size = tokio::fs::metadata(&file).await.map(|m| m.len() as i64).unwrap_or(0);
     Ok(Track { path: file.to_string_lossy().to_string(), size, suffix: "flac".into(), ..track.clone() })
