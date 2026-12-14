@@ -1182,10 +1182,6 @@ impl LibraryMutation {
         let (state, access) = (ctx.state(), ctx.access()?);
         let video = Video::load(state, &access, video_id).await?.ok_or_else(|| ApiError::not_found("video"))?;
 
-        if !(position.is_finite() && duration.is_finite() && duration > 0.0) {
-            return Err(ApiError::bad_request("bad position"));
-        }
-
         record_progress(&state.db, access.person().id, &video.ep.path, position, duration, at).await?;
 
         Video::load(state, &access, video_id).await?.ok_or_else(|| ApiError::not_found("video"))
@@ -1295,7 +1291,11 @@ async fn record_progress(
     position: f64,
     duration: f64,
     at: Option<i64>,
-) -> sqlx::Result<()> {
+) -> ApiResult<()> {
+    if !position.is_finite() || position < 0.0 || !duration.is_finite() || duration <= 0.0 {
+        return Err(ApiError::bad_request("bad position"));
+    }
+    let position = position.min(duration);
     let finished = position / duration >= 0.92 || duration - position <= 30.0;
 
     sqlx::query(
@@ -1413,6 +1413,25 @@ mod tests {
         sqlx::query("INSERT INTO users (id, handle, username, password_hash, created_at) VALUES (1, 'a', 'a', '', 0), (2, 'b', 'b', '', 0)")
             .execute(&db).await.unwrap();
         db
+    }
+
+    #[tokio::test]
+    async fn saved_progress_rejects_invalid_positions_and_caps_overshoot() {
+        let db = progress_db().await;
+        let saved = || async {
+            sqlx::query_as::<_, (f64, bool)>("SELECT position, finished FROM progress").fetch_one(&db).await.unwrap()
+        };
+
+        record_progress(&db, 1, "a.mkv", 120.0, 100.0, Some(100)).await.unwrap();
+        let capped = saved().await;
+        assert_eq!(capped, (100.0, true));
+        for (position, duration) in [(-1.0, 100.0), (f64::NAN, 100.0), (0.0, 0.0), (0.0, f64::INFINITY)] {
+            let error = record_progress(&db, 1, "a.mkv", position, duration, Some(200)).await.unwrap_err();
+            assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(saved().await, capped);
+        record_progress(&db, 1, "a.mkv", 0.0, 100.0, Some(300)).await.unwrap();
+        assert_eq!(saved().await, (0.0, false));
     }
 
     #[tokio::test]
